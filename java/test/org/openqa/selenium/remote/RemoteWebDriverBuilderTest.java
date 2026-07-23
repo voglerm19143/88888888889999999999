@@ -181,6 +181,24 @@ class RemoteWebDriverBuilderTest {
   }
 
   @Test
+  void advertisesRemoteUrlToTheServer() {
+    AtomicReference<Object> seen = new AtomicReference<>();
+
+    RemoteWebDriver.builder()
+        .oneOf(new FirefoxOptions())
+        .address("http://localhost:34576")
+        .connectingWith(
+            config ->
+                req -> {
+                  seen.set(listCapabilities(req).get(0).getCapability("se:remoteUrl"));
+                  return CANNED_SESSION_RESPONSE;
+                })
+        .build();
+
+    assertThat(seen.get()).isEqualTo("http://localhost:34576");
+  }
+
+  @Test
   void doesNotAllowFirstMatchToBeUsedAsAMetadataNameAsItIsConfusing() {
     RemoteWebDriverBuilder builder = RemoteWebDriver.builder();
     assertThatExceptionOfType(IllegalArgumentException.class)
