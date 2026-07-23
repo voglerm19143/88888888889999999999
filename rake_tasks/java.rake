@@ -147,6 +147,63 @@ task :grid do |_task, arguments|
   Bazel.execute('build', arguments.to_a, '//java/src/org/openqa/selenium/grid:executable-grid')
 end
 
+# Skip when copying: rules_jvm_external's header_/processed_ variants (compile stubs, not
+# classpath jars) and the JUnit runtime jars that IDEs supply via their own test runner.
+JAVA_LIBS_SKIP = %w[
+  header_ processed_
+  junit-jupiter-engine junit-platform-engine junit-platform-launcher junit-platform-reporting
+].freeze
+
+desc 'Copy Bazel-built dependency jars to ./java-libs for local development'
+task :local_dev do
+  # pin_browsers defaults to true and would download pinned browsers/drivers this task doesn't need.
+  # @maven materializes the resolved third-party classpath; java/test and java/src/dev add the
+  # generated jars the non-release IntelliJ module compiles against (see java-dev.iml).
+  ['@maven//...', '//java/test/...', '//java/src/dev/...'].each do |target|
+    Bazel.execute('build', ['--pin_browsers=false'], target)
+  end
+
+  # Bazel.execute merges stdout/stderr, so ignore INFO/progress lines and keep only the path.
+  execroot = nil
+  Bazel.execute('info', [], 'execution_root') do |out|
+    execroot = out.lines.map(&:strip).grep(%r{[\\/]execroot[\\/]}).last
+  end
+  raise 'Could not determine Bazel execution_root' unless execroot
+
+  # Copy what Bazel actually materialized. The resolved maven tree is deduplicated (one version
+  # per artifact), and globbing only ever yields files that exist, so unresolved/lazy deps in the
+  # dependency graph can neither collide nor abort the task. Skip the exec-configuration bazel-out
+  # tree (its config dir ends in "-exec") to avoid copying duplicate build-tool jars.
+  exec_config = %r{[\\/]bazel-out[\\/][^\\/]*-exec[\\/]}
+  bin = File.join(execroot, 'bazel-out', '*', 'bin')
+  jars = Dir.glob([
+                    File.join(bin, 'external/rules_jvm_external++maven+maven/**/*.jar'),
+                    File.join(bin, 'java/src/org/openqa/selenium/devtools/v*/v*-project.jar'),
+                    File.join(bin, 'external/rules_java+/**/librunfiles.jar'),
+                    File.join(bin, 'external/rules_jvm_external+/**/libzip.jar')
+                  ]).grep_v(exec_config)
+
+  lib = File.join(Dir.pwd, 'java-libs')
+  sources = File.join(lib, 'sources')
+  FileUtils.rm_rf(lib)
+  FileUtils.mkdir_p(sources)
+
+  jars.each do |path|
+    base = File.basename(path)
+    next if JAVA_LIBS_SKIP.any? { |prefix| base.start_with?(prefix) }
+
+    dir = base.end_with?('-sources.jar', '-src.jar') ? sources : lib
+    dest = File.join(dir, base)
+    warn "warning: overwriting #{base} (duplicate basename)" if File.exist?(dest)
+    FileUtils.cp(path, dest)
+  end
+
+  copied = Dir.children(lib).count { |entry| entry.end_with?('.jar') }
+  raise "No dependency jars copied to #{lib}; expected Bazel outputs are missing" if copied.zero?
+
+  puts "Copied #{copied} dependency jars to #{lib}"
+end
+
 desc 'Package Java bindings and grid into releasable packages and stage for release'
 task :package do |_task, arguments|
   args = arguments.to_a.empty? ? ['--config=release'] : arguments.to_a
